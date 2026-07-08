@@ -372,28 +372,22 @@ async def analytics_summary():
     today_iso = today.isoformat()
     week_ago = (today - timedelta(days=7)).isoformat()
 
-    all_completed = await db.orders.find(
-        {"status": {"$in": ["paid", "preparing", "ready", "completed"]}},
-        {"_id": 0}
-    ).to_list(5000)
+    # Only load the past week from DB (filter at the DB, not in Python).
+    week_completed = await db.orders.find(
+        {"status": {"$in": ["paid", "preparing", "ready", "completed"]},
+         "created_at": {"$gte": week_ago}},
+        {"_id": 0, "created_at": 1, "total": 1, "items": 1}
+    ).to_list(2000)
 
-    today_orders = [o for o in all_completed if o["created_at"] >= today_iso]
-    week_orders = [o for o in all_completed if o["created_at"] >= week_ago]
+    today_orders = [o for o in week_completed if o["created_at"] >= today_iso]
+    week_orders = week_completed
 
     def revenue(orders):
         return round(sum(o["total"] for o in orders), 2)
 
-    def cogs(orders):
-        total = 0.0
-        for o in orders:
-            for it in o["items"]:
-                # look up cost snapshot from product
-                total += 0  # placeholder computed below
-        return total
-
-    # compute COGS properly
+    # Fetch only id + cost for COGS calculation.
     prod_costs = {p["id"]: p.get("cost", 0) for p in
-                  await db.products.find({}, {"_id": 0}).to_list(1000)}
+                  await db.products.find({}, {"_id": 0, "id": 1, "cost": 1}).to_list(1000)}
 
     def real_cogs(orders):
         c = 0.0
@@ -423,8 +417,8 @@ async def analytics_trends(days: int = 14):
     orders = await db.orders.find(
         {"status": {"$in": ["paid", "preparing", "ready", "completed"]},
          "created_at": {"$gte": start.isoformat()}},
-        {"_id": 0}
-    ).to_list(10000)
+        {"_id": 0, "created_at": 1, "total": 1}
+    ).to_list(5000)
 
     buckets = {}
     for i in range(days):
@@ -439,11 +433,13 @@ async def analytics_trends(days: int = 14):
 
 
 @api.get("/analytics/top-sellers")
-async def top_sellers(limit: int = 8):
+async def top_sellers(limit: int = 8, days: int = 30):
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     orders = await db.orders.find(
-        {"status": {"$in": ["paid", "preparing", "ready", "completed"]}},
-        {"_id": 0}
-    ).to_list(5000)
+        {"status": {"$in": ["paid", "preparing", "ready", "completed"]},
+         "created_at": {"$gte": since}},
+        {"_id": 0, "items": 1}
+    ).to_list(3000)
     agg = {}
     for o in orders:
         for it in o["items"]:
@@ -463,8 +459,8 @@ async def hourly_orders():
     orders = await db.orders.find(
         {"status": {"$in": ["paid", "preparing", "ready", "completed"]},
          "created_at": {"$gte": start}},
-        {"_id": 0}
-    ).to_list(10000)
+        {"_id": 0, "created_at": 1, "total": 1}
+    ).to_list(5000)
     buckets = {h: {"hour": f"{h:02d}:00", "orders": 0, "revenue": 0.0} for h in range(9, 21)}
     for o in orders:
         try:
